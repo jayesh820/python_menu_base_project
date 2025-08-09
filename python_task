@@ -1,0 +1,453 @@
+import streamlit as st
+import pywhatkit as kit
+import smtplib
+import requests
+from bs4 import BeautifulSoup
+import webbrowser
+from twilio.rest import Client
+from email.message import EmailMessage
+import re
+import datetime
+import tweepy
+
+# ========================
+# ✅ Page Styling & Title
+# ========================
+st.set_page_config(page_title="Multitool Task Panel", layout="centered")
+st.markdown("""
+    <style>
+        .stApp { background-color: #f9f9f9; }
+        h1 {
+            text-align: center;
+            background: linear-gradient(to right, #00bcd4, #8bc34a);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            font-size: 3rem;
+            font-weight: 900;
+        }
+        .task-box {
+            font-weight: bold;
+            padding: 12px;
+            border-radius: 12px;
+            margin-bottom: 10px;
+        }
+    </style>
+""", unsafe_allow_html=True)
+st.markdown("<h1>📋 MULTITOOL TASK PANEL</h1>", unsafe_allow_html=True)
+
+# ========================
+# ✅ Task Color Mapping
+# ========================
+task_colors = {
+    "1": "#ffe082",
+    "2": "#ffccbc",
+    "3": "#c8e6c9",
+    "4": "#b3e5fc",
+    "5": "#d1c4e9",
+    "6": "#f8bbd0",
+    "7": "#e1bee7",
+    "8": "#dcedc8",
+    "9": "#b3e5fc",
+    "10": "#d1c4e9",
+    "11": "#f8bbd0",
+    "12": "#e1bee7",
+}
+
+# ========================
+# ✅ Task Functions
+# ========================
+def twitter_post_app():
+    st.title("🚀 Twitter Post App")
+    st.markdown("Post tweets directly to your Twitter account")
+
+    if 'tweet_posted' not in st.session_state:
+        st.session_state.tweet_posted = False
+
+    with st.sidebar:
+        st.subheader("Twitter API Credentials")
+        use_custom_creds = st.checkbox("Use custom credentials")
+        
+        if use_custom_creds:
+            consumer_key = st.text_input("Consumer Key", type="password")
+            consumer_secret = st.text_input("Consumer Secret", type="password")
+            access_token = st.text_input("Access Token", type="password")
+            access_token_secret = st.text_input("Access Token Secret", type="password")
+        else:
+            st.info("Enter your default credentials here (hidden in production)")
+            consumer_key = st.text_input("Default Consumer Key", type="password")
+            consumer_secret = st.text_input("Default Consumer Secret", type="password")
+            access_token = st.text_input("Default Access Token", type="password")
+            access_token_secret = st.text_input("Default Access Token Secret", type="password")
+
+    tweet_text = st.text_area(
+        "Compose your tweet", 
+        height=150,
+        placeholder="What's happening?",
+        max_chars=280
+    )
+
+    char_count = len(tweet_text or "")
+    st.caption(f"{char_count}/280 characters")
+
+    include_media = st.checkbox("Include media?")
+    uploaded_file = None
+    if include_media:
+        uploaded_file = st.file_uploader("Upload an image", type=["jpg", "jpeg", "png"])
+
+    def post_tweet(consumer_key, consumer_secret, access_token, access_token_secret, tweet_text, uploaded_file):
+        try:
+            client = tweepy.Client(
+                consumer_key=consumer_key,
+                consumer_secret=consumer_secret,
+                access_token=access_token,
+                access_token_secret=access_token_secret
+            )
+
+            media_id = None
+            if include_media and uploaded_file is not None:
+                auth = tweepy.OAuth1UserHandler(
+                    consumer_key, consumer_secret,
+                    access_token, access_token_secret
+                )
+                api = tweepy.API(auth)
+                with open("uploaded_media", "wb") as f:
+                    f.write(uploaded_file.getbuffer())
+                media = api.media_upload(filename="uploaded_media")
+                media_id = media.media_id
+            
+            response = client.create_tweet(
+                text=tweet_text,
+                media_ids=[media_id] if media_id else None
+            )
+            return response
+        except tweepy.TweepyException as e:
+            st.error(f"Twitter API error: {str(e)}")
+            return None
+        except Exception as e:
+            st.error(f"Error: {str(e)}")
+            return None
+
+    if st.button("Post Tweet"):
+        if not all([consumer_key, consumer_secret, access_token, access_token_secret]):
+            st.error("⚠ Please enter all required Twitter API credentials.")
+        elif not tweet_text.strip():
+            st.error("⚠ Tweet cannot be empty.")
+        else:
+            response = post_tweet(consumer_key, consumer_secret, access_token, access_token_secret, tweet_text, uploaded_file)
+            if response:
+                st.success("✅ Tweet posted successfully!")
+                st.session_state.tweet_posted = True
+                st.balloons()
+                st.subheader("Posted Tweet Details")
+                st.code(f"Tweet ID: {response.data['id']}")
+                st.code(f"Text: {tweet_text}")
+
+    if st.session_state.tweet_posted:
+        st.info("Refresh the page to post another tweet")
+
+def send_whatsapp():
+    st.subheader("📱 WhatsApp Auto Message Sender")
+    phone = st.text_input("📞 Enter WhatsApp Number", value="+91")
+    msg = st.text_area("💬 Message", value="Hello!")
+    hour = st.number_input("Hour", 0, 23, 12)
+    minute = st.number_input("Minute", 0, 59, 30)
+    if st.button("📤 Send"):
+        try:
+            kit.sendwhatmsg(phone, msg, hour, minute, wait_time=10, tab_close=True)
+            st.success("✅ WhatsApp Scheduled!")
+        except Exception as e:
+            st.error(f"❌ {e}")
+
+def send_email():
+    st.subheader("📧 Send Email")
+
+    sender_email = st.text_input("📨 Your Gmail")
+    password = st.text_input("🔑 App Password (Gmail)", type="password")
+    receiver_email = st.text_input("📬 Receiver's Email")
+    subject = st.text_input("✉️ Subject")
+    body = st.text_area("📄 Message Body")
+
+    if st.button("📨 Send Email"):
+        try:
+            msg = EmailMessage()
+            msg['Subject'] = subject
+            msg['From'] = sender_email
+            msg['To'] = receiver_email
+            msg.set_content(body)
+
+            with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
+                smtp.login(sender_email, password)
+                smtp.send_message(msg)
+
+            st.success(f"✅ Email sent successfully to {receiver_email}!")
+        except Exception as e:
+            st.error(f"❌ {e}")
+
+def send_sms():
+    st.subheader("💬 Send SMS via Twilio")
+    sid = st.text_input("Twilio SID")
+    token = st.text_input("Auth Token", type="password")
+    from_ = st.text_input("From Number")
+    to = st.text_input("To Number", value="+91")
+    msg = st.text_area("Message", value="Hi from Krishan!")
+    if st.button("📩 Send SMS"):
+        try:
+            client = Client(sid, token)
+            message = client.messages.create(body=msg, from_=from_, to=to)
+            st.success(f"✅ SID: {message.sid}")
+        except Exception as e:
+            st.error(f"❌ {e}")
+
+def phone_call():
+    st.subheader("📞 Make a Call")
+    sid = st.text_input("Twilio SID")
+    token = st.text_input("Auth Token", type="password")
+    from_ = st.text_input("From Number")
+    to = st.text_input("To Number", value="+91")
+    url = st.text_input("TwiML URL", value="http://demo.twilio.com/docs/voice.xml")
+    if st.button("📞 Call"):
+        try:
+            client = Client(sid, token)
+            call = client.calls.create(url=url, to=to, from_=from_)
+            st.success(f"✅ Call SID: {call.sid}")
+        except Exception as e:
+            st.error(f"❌ {e}")
+
+def open_google():
+    st.subheader("🌐 Google Search")
+    query = st.text_input("🔍 Search Query")
+    if st.button("🔎 Search"):
+        webbrowser.open(f"https://www.google.com/search?q={query}")
+        st.success("✅ Opened in browser!")
+
+def download_website_data():
+    st.subheader("🖥️ Download Website HTML")
+    url = st.text_input("Enter URL")
+    if st.button("📄 Download HTML"):
+        try:
+            r = requests.get(url)
+            soup = BeautifulSoup(r.text, 'html.parser')
+            st.text_area("Website HTML", soup.prettify(), height=300)
+        except Exception as e:
+            st.error(f"❌ {e}")
+
+def face_swap():
+    st.subheader("🧠 Face Swapping")
+    st.warning("Placeholder. Real-time webcam-based UI required.")
+
+def digital_image():
+    st.subheader("🖼️ Digital Image")
+    st.info("Placeholder: Use AI or PIL to create images.")
+def facebook_post():
+    st.header("📘 Facebook Page Post")
+    page_id = st.text_input("Facebook Page ID")
+    access_token = st.text_input("Page Access Token", type="password")
+    message = st.text_area("Post Content")
+    image_url = st.text_input("Image URL (optional)")
+    link_url = st.text_input("Link (optional)")
+
+    # Realistic Facebook Preview
+    st.markdown("""
+        <style>
+        .fb-post {border:1px solid #ccc; border-radius:8px; padding:10px; max-width:500px;}
+        .fb-header {display:flex; align-items:center;}
+        .fb-pic {width:40px; height:40px; border-radius:50%; background:#ccc; margin-right:10px;}
+        .fb-name {font-weight:bold;}
+        .fb-time {color:gray; font-size:12px;}
+        </style>
+    """, unsafe_allow_html=True)
+    st.markdown(f"""
+        <div class="fb-post">
+            <div class="fb-header">
+                <div class="fb-pic"></div>
+                <div>
+                    <div class="fb-name">Your Page</div>
+                    <div class="fb-time">Just now</div>
+                </div>
+            </div>
+            <p>{message}</p>
+            {f'<img src="{image_url}" style="max-width:100%; border-radius:8px;">' if image_url else ''}
+            {f'<a href="{link_url}">{link_url}</a>' if link_url else ''}
+        </div>
+    """, unsafe_allow_html=True)
+
+    if st.button("📤 Post to Facebook"):
+        if not page_id or not access_token:
+            st.error("⚠ Page ID and Access Token required.")
+        else:
+            try:
+                if image_url:
+                    api_url = f"https://graph.facebook.com/{page_id}/photos"
+                    payload = {"url": image_url, "caption": message, "access_token": access_token}
+                else:
+                    api_url = f"https://graph.facebook.com/{page_id}/feed"
+                    payload = {"message": message, "link": link_url, "access_token": access_token}
+                res = requests.post(api_url, data=payload)
+                if res.status_code == 200:
+                    st.success("✅ Posted to Facebook Page!")
+                else:
+                    st.error(f"❌ Error: {res.text}")
+            except Exception as e:
+                st.error(f"❌ Error: {str(e)}")
+def instagram_posting():
+    st.header("📸 Instagram Posting (Business Account)")
+
+    # Step 1: Facebook Page Access Token
+    access_token = st.text_input("Facebook Page Access Token", type="password")
+
+    if access_token:
+        # Step 2: Get Instagram Business Account ID
+        page_id = st.text_input("Facebook Page ID (linked to your Instagram)")
+        if st.button("🔍 Fetch Instagram Account ID"):
+            url = f"https://graph.facebook.com/v20.0/{page_id}"
+            params = {
+                "fields": "instagram_business_account",
+                "access_token": access_token
+            }
+            r = requests.get(url, params=params).json()
+            if "instagram_business_account" in r:
+                st.success(f"✅ Instagram Business Account ID: {r['instagram_business_account']['id']}")
+                st.session_state['ig_account_id'] = r['instagram_business_account']['id']
+            else:
+                st.error(f"❌ Error: {r.get('error', {}).get('message', 'Unknown error')}")
+
+    # Step 3: Post content
+    if 'ig_account_id' in st.session_state:
+        st.subheader("🖼 Create Instagram Post")
+        image_file = st.file_uploader("Upload an image", type=["jpg", "jpeg", "png"])
+        caption = st.text_area("Caption")
+
+        if image_file:
+            st.image(image_file, caption="Post Preview", use_container_width=True)
+
+        if st.button("🚀 Publish to Instagram"):
+            if not image_file or not caption:
+                st.error("⚠ Please upload an image and write a caption.")
+            else:
+                # Save temp file
+                img_path = os.path.join("temp.jpg")
+                with open(img_path, "wb") as f:
+                    f.write(image_file.getbuffer())
+
+                # Step 4: Upload to Instagram
+                upload_url = f"https://graph.facebook.com/v20.0/{st.session_state['ig_account_id']}/media"
+                upload_params = {
+                    "image_url": st.secrets.get("public_image_hosting_url", ""),  # Replace with actual image URL
+                    "caption": caption,
+                    "access_token": access_token
+                }
+                # NOTE: Instagram Graph API needs a public image URL — local files must be hosted
+                r = requests.post(upload_url, data=upload_params).json()
+                if "id" in r:
+                    creation_id = r["id"]
+
+                    # Step 5: Publish
+                    publish_url = f"https://graph.facebook.com/v20.0/{st.session_state['ig_account_id']}/media_publish"
+                    publish_params = {
+                        "creation_id": creation_id,
+                        "access_token": access_token
+                    }
+                    publish_r = requests.post(publish_url, data=publish_params).json()
+
+                    if "id" in publish_r:
+                        st.success(f"✅ Post published successfully! Media ID: {publish_r['id']}")
+                    else:
+                        st.error(f"❌ Error while publishing: {publish_r}")
+                else:
+                    st.error(f"❌ Upload Error: {r}")
+def linkedin_post():
+    st.header("🏢 LinkedIn Post")
+    access_token = st.text_input("LinkedIn Access Token", type="password")
+    message = st.text_area("Post Content")
+    post_url = st.text_input("Optional Link")
+    schedule_time = st.time_input("Schedule Time (optional)", value=datetime.datetime.now().time())
+
+    # Preview
+    st.markdown("#### 🔍 Post Preview")
+    st.info(message if message else "Your post will appear here...")
+    if post_url:
+        st.write(f"🔗 {post_url}")
+
+    if st.button("📤 Post to LinkedIn"):
+        if not access_token:
+            st.error("⚠ Access token required.")
+        else:
+            try:
+                api_url = "https://api.linkedin.com/v2/ugcPosts"
+                headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+                payload = {
+                    "author": "urn:li:person:YOUR_PERSON_URN",
+                    "lifecycleState": "PUBLISHED",
+                    "specificContent": {
+                        "com.linkedin.ugc.ShareContent": {
+                            "shareCommentary": {"text": message},
+                            "shareMediaCategory": "NONE"
+                        }
+                    },
+                    "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"}
+                }
+                res = requests.post(api_url, headers=headers, json=payload)
+                if res.status_code == 201:
+                    st.success("✅ Posted to LinkedIn!")
+                else:
+                    st.error(f"❌ Error: {res.text}")
+            except Exception as e:
+                st.error(f"❌ Error: {str(e)}")
+# ========================
+# ✅ CLI-style Task Input
+# ========================
+st.markdown("""
+    <div class="task-box" style="background-color: #fffde7;">
+        ⌨️ Press Task Number:<br>
+        1 - WhatsApp<br>
+        2 - Email<br>
+        3 - SMS<br>
+        4 - Phone Call<br>
+        5 - Google Search<br>
+        6 - Website HTML<br>
+        7 - Face Swap<br>
+        8 - Digital Image<br>
+        9 - Facebook post<br>
+        10 - Linkdin post<br>
+        11 - Instagram post<br>
+        12 - Twitter post<br>
+    </div>
+""", unsafe_allow_html=True)
+
+task_num = st.text_input("📲 Enter Task Number (1-8)").strip()
+
+# ========================
+# ✅ Task Dispatcher
+# ========================
+if task_num in task_colors:
+    st.markdown(f"""
+        <div style='background-color:{task_colors[task_num]}; padding:20px; border-radius:12px;'>
+    """, unsafe_allow_html=True)
+
+    if task_num == "1":
+        send_whatsapp()
+    elif task_num == "2":
+        send_email()
+    elif task_num == "3":
+        send_sms()
+    elif task_num == "4":
+        phone_call()
+    elif task_num == "5":
+        open_google()
+    elif task_num == "6":
+        download_website_data()
+    elif task_num == "7":
+        face_swap()
+    elif task_num == "8":
+        digital_image()
+    elif task_num == "9":
+        facebook_post()
+    elif task_num == "10":
+        linkedin_post()
+    elif task_num == "11":
+        instagram_posting()
+    elif task_num == "12":
+        twitter_post_app()
+    st.markdown("</div>", unsafe_allow_html=True)
+elif task_num:
+    st.error("❌ Invalid task number! Choose between 1 to 8.")
